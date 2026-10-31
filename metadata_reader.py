@@ -1,9 +1,11 @@
 from __future__ import (unicode_literals, division, absolute_import, print_function)
 
+import time
+
 from calibre.customize import MetadataReaderPlugin
 
 __license__ = "GPL v3"
-__copyright__ = "2017-2025, John Howell <jhowell@acm.org>"
+__copyright__ = "2017-2026, John Howell <jhowell@acm.org>"
 
 
 class KFXMetadataReader(MetadataReaderPlugin):
@@ -20,6 +22,7 @@ class KFXMetadataReader(MetadataReaderPlugin):
         from calibre.utils.logging import Log
         from calibre.utils.date import parse_only_date
 
+        start_time = time.time()
         log = set_logger(Log())
 
         filename = stream.name if hasattr(stream, "name") else "stream"
@@ -60,4 +63,5 @@ class KFXMetadataReader(MetadataReaderPlugin):
         #if md.asset_id:
         #    log.info("asset_id: %s" % md.asset_id)
 
+        log.info("%s completed in %d seconds" % (self.name, time.time() - start_time))
         return mi

@@ -5,11 +5,9 @@ from __future__ import (unicode_literals, division, absolute_import, print_funct
 import argparse
 import io
 import os
-import platform
-import sys
 import traceback
 
-from calibre.constants import (config_dir, get_version)
+from calibre.constants import config_dir
 from calibre.customize.conversion import (InputFormatPlugin, OptionRecommendation)
 from calibre.ebooks import (BOOK_EXTENSIONS, DRMError)
 from calibre.ebooks.conversion import ConversionUserFeedBack
@@ -18,15 +16,15 @@ from calibre.ebooks.metadata.opf2 import OPF
 from calibre.utils.logging import Log
 
 __license__ = "GPL v3"
-__copyright__ = "2017-2025, John Howell <jhowell@acm.org>"
+__copyright__ = "2017-2026, John Howell <jhowell@acm.org>"
 
 
 class KFXInput(InputFormatPlugin):
     name = "KFX Input"
     author = "jhowell"
     file_types = {"azw8", "kfx", "kfx-zip", "kpf"}
-    version = (2, 25, 0)
-    minimum_calibre_version = (5, 0, 0)     # Python 3.8.5
+    version = (2, 34, 2)
+    minimum_calibre_version = (6, 0, 0)     # Python 3.10.1
     supported_platforms = ["windows", "osx", "linux"]
     description = "Convert from Amazon KFX format"
 
@@ -79,8 +77,9 @@ class KFXInput(InputFormatPlugin):
 
     def convert(self, stream, options, file_ext, log, accelerators):
         from calibre_plugins.kfx_input.kfxlib import (clean_message, KFXDRMError, file_write_binary, JobLog, set_logger, YJ_Book)
+        from calibre_plugins.kfx_input.jobs import report_version
 
-        self.report_version(log)
+        report_version(log, KFXInput)
 
         if (not hasattr(stream, "name")) or (not stream.name.endswith("." + file_ext)):
             self.log.info("Creating temporary file for %s conversion" % file_ext)
@@ -108,6 +107,7 @@ class KFXInput(InputFormatPlugin):
                     "plugin documentation for more information.")
 
             epub_data = book.convert_to_epub(epub2_desired=getattr(options, "epub_version", "3") == "2")
+
             set_logger()
 
             if job_log.errors and not options.allow_conversion_with_errors:
@@ -145,12 +145,13 @@ class KFXInput(InputFormatPlugin):
         return "?"
 
     def cli_main(self, argv):
-        from calibre_plugins.kfx_input.config import config_split_landscape_comic_images
+        from calibre_plugins.kfx_input.config import (config_desaturate_notebooks, config_split_landscape_comic_images)
         from calibre_plugins.kfx_input.kfxlib import (file_write_binary, JobLog, set_logger, YJ_Book)
+        from calibre_plugins.kfx_input.jobs import report_version
 
         self.cli = True
         log = JobLog(Log())
-        self.report_version(log)
+        report_version(log, KFXInput)
         log.info("")
 
         allowed_exts = [".%s" % e for e in sorted(list(self.file_types))]
@@ -227,7 +228,8 @@ class KFXInput(InputFormatPlugin):
 
         if args.epub or args.epub2 or not (args.cbz or args.pdf or args.json_content or args.unpack):
             log.info("Converting %s to EPUB" % args.infile)
-            epub_data = book.convert_to_epub(epub2_desired=args.epub2, force_cover=args.cover)
+            epub_data = book.convert_to_epub(
+                epub2_desired=args.epub2, force_cover=args.cover, desaturate_notebooks=config_desaturate_notebooks())
             output_filename = self.get_output_filename(args, ".epub")
             file_write_binary(output_filename, epub_data)
             log.info("Converted book saved to %s" % output_filename)
@@ -243,16 +245,6 @@ class KFXInput(InputFormatPlugin):
             output_filename = os.path.join(os.path.dirname(args.infile), os.path.splitext(os.path.basename(args.infile))[0])
 
         return output_filename + extension
-
-    def report_version(self, log):
-        try:
-            platform_info = platform.platform()
-        except Exception:
-            platform_info = sys.platform     # handle failure to retrieve platform seen on linux
-
-        log.info("Software versions: %s %s, calibre %s, %s" % (self.name, ".".join([str(v) for v in self.version]),
-                 get_version(), platform_info))
-        log.info("KFX Input plugin help is available at https://www.mobileread.com/forums/showthread.php?t=291290")
 
     def init_embedded_plugins(self):
         from calibre.customize.ui import _initialized_plugins

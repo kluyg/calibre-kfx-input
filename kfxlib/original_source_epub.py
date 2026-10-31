@@ -23,7 +23,7 @@ from .utilities import sha1
 
 
 __license__ = "GPL v3"
-__copyright__ = "2016-2025, John Howell <jhowell@acm.org>"
+__copyright__ = "2016-2026, John Howell <jhowell@acm.org>"
 
 
 DEOBFUSCATE_FONTS = True
@@ -55,6 +55,8 @@ FIX_CLASS_ON_TITLE = True
 FIX_MISSING_IMG_SRC = True
 FIX_MISSING_HREF_SLASH = True
 FIX_TFOOT_LOCATION = True
+FIX_IMG_ALT = True
+FIX_HEBREW_AND_PERSIAN = True
 
 LANGUAGE_FIXUPS = {
     "nob": "nb",
@@ -129,6 +131,7 @@ KPR_SUPPORTED_LANGUAGES = [
     "gl", "glg",
     "de", "deu",
     "gu",
+    "he", "heb",
     "hi",
     "is", "isl",
     "ga",
@@ -141,6 +144,7 @@ KPR_SUPPORTED_LANGUAGES = [
     "frr",
     "no", "nor",
     "nn", "nno",
+    "fa", "fas",
     "pt",
     "frp",
     "rm",
@@ -282,6 +286,10 @@ class SourceEpub(object):
                 conversion_application.TOOL_NAME == "KPR" and
                 conversion_application.program_version_sort >= natural_sort_key("3.31.0") and
                 conversion_application.program_version_sort <= natural_sort_key("3.37.0"))
+
+        self.fix_hebrew_and_persian = (
+                conversion_application.TOOL_NAME == "KPR" and
+                conversion_application.program_version_sort < natural_sort_key("3.98.0"))
 
         self.pages = []
         for page_type in range(3):
@@ -607,7 +615,8 @@ class SourceEpub(object):
                             short_language = fixed_language.lower().partition(" ")[0].partition("-")[0]
                             fixed = True
 
-                        if short_language not in KPR_SUPPORTED_LANGUAGES:
+                        if short_language not in KPR_SUPPORTED_LANGUAGES or (
+                                FIX_HEBREW_AND_PERSIAN and self.fix_hebrew_and_persian and short_language in ["he", "fa"]):
                             if not add_original_language:
                                 add_original_language = short_language
 
@@ -1107,6 +1116,14 @@ class SourceEpub(object):
                 elem.set("style", orig_style + ("; " if orig_style else "") + "display: inline")
                 br_fix_count += 1
                 fixed = True
+
+            if FIX_IMG_ALT and tag == "img":
+                alt = elem.get("alt")
+
+                if alt and re.search("[><]", alt):
+                    elem.set("alt", re.sub("[><]", "", alt))
+                    log.info("Removed mishandled characters from image %s alt text in %s" % (elem.get("src"), f.filename))
+                    fixed = True
 
             if FIX_DRIVE_LETTER_IN_IMG_SRC and tag == "img":
                 src = elem.get("src")

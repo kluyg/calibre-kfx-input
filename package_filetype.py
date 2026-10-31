@@ -1,11 +1,12 @@
 from __future__ import (unicode_literals, division, absolute_import, print_function)
 
 import os
+import time
 
 from calibre.customize import FileTypePlugin
 
 __license__ = "GPL v3"
-__copyright__ = "2017-2025, John Howell <jhowell@acm.org>"
+__copyright__ = "2017-2026, John Howell <jhowell@acm.org>"
 
 
 class PackageKFXFileTypePlugin(FileTypePlugin):
@@ -28,16 +29,18 @@ class PackageKFXFileTypePlugin(FileTypePlugin):
         from calibre.utils.logging import Log
         from calibre_plugins.kfx_input.kfxlib import (file_write_binary, set_logger, YJ_Book)
 
+        start_time = time.time()
         log = set_logger(Log())
         log.info("%s %s: Packaging %s" % (self.name, ".".join([str(i) for i in self.version]), path_to_ebook))
 
-        kfx_data = YJ_Book(path_to_ebook).convert_to_single_kfx()
+        book = YJ_Book(path_to_ebook)
+        kfx_data = book.convert_to_single_kfx()
         set_logger()
 
         outfile = self.temporary_file(".kfx").name
         file_write_binary(outfile, kfx_data)
 
-        log.info("%s: Imported as KFX" % self.name)
+        log.info("%s: Packaged as KFX in %d seconds" % (self.name, time.time() - start_time))
         return outfile
 
     def is_customizable(self):

@@ -1,6 +1,7 @@
 import io
 import os
 from PIL import Image
+import subprocess
 import time
 
 from .jxr_container import JXRContainer
@@ -8,6 +9,7 @@ from .message_logging import log
 from .utilities import (
     add_plugin_path, calibre_numeric_version, create_temp_dir, disable_debug_log, natural_sort_key,
     remove_plugin_path, temp_filename)
+from .utilities import IS_WINDOWS
 
 if calibre_numeric_version is not None:
     add_plugin_path()
@@ -18,7 +20,7 @@ else:
 
 
 __license__ = "GPL v3"
-__copyright__ = "2016-2025, John Howell <jhowell@acm.org>"
+__copyright__ = "2016-2026, John Howell <jhowell@acm.org>"
 
 COMBINE_TILES_LOSSLESS = True
 MIN_JPEG_QUALITY = 90
@@ -26,7 +28,11 @@ MAX_JPEG_QUALITY = 100
 COMBINED_TILE_SIZE_FACTOR = 1.2
 TILE_SIZE_REPORT_PERCENTAGE = 10
 DEBUG_TILES = False
+DEBUG_PDF_IMAGE_EXTRACTION = False
+PDF_TO_IMAGE_DPI = 300
 
+PDF_PAGE_TARGET_HEIGHT = 9.6
+PDF_PAGE_ALLOWED_DPI = [75, 100, 125, 150, 200, 250, 300, 450, 600]
 CONVERT_JXR_LOSSLESS = False
 
 IMAGE_COLOR_MODES = [
@@ -314,17 +320,31 @@ def convert_jxr_to_tiff(jxr_data, resource_name):
     return outfile.getvalue()
 
 
-def convert_pdf_to_jpeg(pdf_data, page_num, dpi=150, reported_errors=None):
+def convert_pdf_page_to_image(location, pdf_data, page_num, reported_errors=None, force_jpeg=False, pdf_cache=None):
+    default_image = (convert_pdf_page_to_jpeg(location, pdf_data, page_num, reported_errors), "$285")
+    return get_pdf_page_image(location, pdf_data, page_num, force_jpeg, default_image, pdf_cache)
+
+
+def convert_pdf_page_to_jpeg(location, pdf_data, page_num, reported_errors=None):
     pdf_file = temp_filename("pdf", pdf_data)
     jpeg_dir = create_temp_dir()
 
     if calibre_numeric_version is not None:
 
-        if dpi != 150:
-            raise Exception("calibre PDF page_images supports only default 150dpi")
+        if PDF_TO_IMAGE_DPI == 150:
+            from calibre.ebooks.metadata.pdf import page_images
+            page_images(pdf_file, jpeg_dir, first=page_num, last=page_num)
+        else:
+            from calibre.ebooks.metadata.pdf import get_tools
+            pdftoppm = get_tools()[1]
 
-        from calibre.ebooks.metadata.pdf import page_images
-        page_images(pdf_file, jpeg_dir, first=page_num, last=page_num)
+            try:
+                subprocess.check_call([
+                        pdftoppm, "-cropbox", "-jpeg", "-r", "%d" % PDF_TO_IMAGE_DPI, "-f", str(page_num),
+                        "-l", str(page_num), pdf_file, os.path.join(os.path.abspath(jpeg_dir), "page-images")],
+                    creationflags=subprocess.DETACHED_PROCESS if IS_WINDOWS else 0)
+            except subprocess.CalledProcessError as e:
+                raise ValueError(f"Failed to render PDF, pdftoppm errorcode: {e.returncode}")
 
     for dirpath, dirnames, filenames in os.walk(jpeg_dir):
         if len(filenames) != 1:
@@ -338,9 +358,156 @@ def convert_pdf_to_jpeg(pdf_data, page_num, dpi=150, reported_errors=None):
 
         break
     else:
-        raise Exception("pdftoppm created no files")
+        raise Exception("pdftoppm  %s page %d created no files" % (location, page_num))
 
     return jpeg_data
+
+
+def get_pdf_reader(pdf_data, pdf_cache):
+    with disable_debug_log():
+        pdf_data = bytes(pdf_data)
+        if pdf_cache is not None:
+            pdf = pdf_cache.get(pdf_data)
+            if pdf is not None:
+                return pdf
+
+        pdf = pypdf.PdfReader(io.BytesIO(pdf_data))
+
+        if pdf_cache is not None:
+            pdf_cache[pdf_data] = pdf
+
+    return pdf
+
+
+def get_pdf_page_image(location, pdf_data, page_num, force_jpeg, default_image, pdf_cache):
+
+    try:
+        pdf = get_pdf_reader(pdf_data, pdf_cache)
+
+        with disable_debug_log():
+            page = pdf.pages[page_num - 1]
+
+            if box_tuple(page.cropbox) != box_tuple(page.mediabox):
+                return default_image
+
+            if len(page.images.keys()) != 1:
+                return default_image
+
+            text = page.extract_text()
+            if text:
+                return default_image
+
+            if "/Annots" in page:
+                for annot in page["/Annots"]:
+                    obj = annot.get_object()
+                    if "/Contents" in obj:
+                        return default_image
+
+            page_image = page.images[0]
+            image_object = page_image.indirect_reference.get_object()
+            image_data = image_object.get_data()
+
+            if image_object.get("/Type") != "/XObject" or image_object.get("/Subtype") != "/Image":
+                return default_image
+
+            media_width, media_height = box_size(page.mediabox)
+            img_width = int(image_object.get("/Width"))
+            img_height = int(image_object.get("/Height"))
+
+            page_aspect = media_width / media_height
+            image_aspect = img_width / img_height
+
+            if abs(page_aspect - image_aspect) * page_aspect > 0.001:
+                return default_image
+
+            image_dpi = img_width / (media_width / 72.0)
+            if image_dpi < 75.0:
+                return default_image
+
+            if ((image_object.get("/Filter") == "/DCTDecode" and image_file_ext(image_data) == ".jpg") or
+                    ("/CCITTFaxDecode" in image_object.get("/Filter") and image_file_ext(image_data) == ".tif")):
+                pil_img = Image.open(io.BytesIO(image_data))
+            elif image_object.get("/Filter") == "/FlateDecode":
+                pil_img = page_image.image
+                image_data = page_image.data
+            else:
+                return default_image
+
+            if pil_img.format == "TIFF":
+                outfile = io.BytesIO()
+                pil_img.save(outfile, "PNG", optimize=True)
+                image_data = outfile.getvalue()
+                outfile.close()
+                pil_img = Image.open(io.BytesIO(image_data))
+
+            if pil_img.format not in {"JPEG", "PNG"}:
+                return default_image
+
+            if pil_img.mode not in {"RGB", "RGBA", "L", "1"}:
+                return default_image
+
+            if force_jpeg and pil_img.format != "JPEG":
+                if pil_img.mode == "RGBA":
+                    pil_img = pil_img.convert("RGB")
+                outfile = io.BytesIO()
+                pil_img.save(outfile, "JPEG", quality=95, optimize=True)
+                image_data = outfile.getvalue()
+                outfile.close()
+
+            fmt = FORMAT_SYMBOLS[pil_img.format.lower().replace("jpeg", "jpg")]
+
+            if not image_match(pil_img, Image.open(io.BytesIO(default_image[0])), location, page_num):
+                return default_image
+
+            log.info("Extracting %s image (%dx%d mode %s) from PDF %s page %d" % (
+                pil_img.format, img_width, img_height, pil_img.mode, location, page_num))
+            return image_data, fmt
+
+    except Exception as e:
+        e       # prevent warning
+        return default_image
+
+
+def image_match(img1, img2, location, page_num):
+    SCALE = 16
+    MAX_DIFF_PER_PIXEL = 10
+    REMOVE_MARGIN = 2
+
+    if img1.mode != "RGB":
+        img1 = img1.convert("RGB")
+
+    if img2.mode != "RGB":
+        img2 = img2.convert("RGB")
+
+    width = min(img1.size[0], img2.size[0]) // SCALE
+    height = min(img1.size[1], img2.size[1]) // SCALE
+    new_size = (width, height)
+
+    img1 = img1.resize(new_size, Image.BICUBIC)
+    img2 = img2.resize(new_size, Image.BICUBIC)
+
+    max_diff = MAX_DIFF_PER_PIXEL * width * height
+
+    pix1 = img1.load()
+    pix2 = img2.load()
+    total = 0
+
+    for y in range(REMOVE_MARGIN, height - REMOVE_MARGIN):
+        for x in range(REMOVE_MARGIN, width - REMOVE_MARGIN):
+            diff = (abs(pix1[x, y][0] - pix2[x, y][0]) + abs(pix1[x, y][1] - pix2[x, y][1]) + abs(pix1[x, y][2] - pix2[x, y][2]))
+
+            if diff > 50:
+                total += diff ** 2
+                if total > max_diff and not DEBUG_PDF_IMAGE_EXTRACTION:
+                    break
+
+        if total > max_diff and not DEBUG_PDF_IMAGE_EXTRACTION:
+            break
+
+    if total > max_diff:
+        return False
+
+    return True
 
 
 def convert_image_to_pdf(image_resource):
@@ -359,7 +526,15 @@ def convert_image_to_pdf(image_resource):
         if image.mode != "RGB" and natural_sort_key(Image.__version__) < natural_sort_key("9.5.0"):
             image = image.convert("RGB")
 
-        image.save(pdf_file, "pdf", save_all=True)
+        best_dpi = best_height = None
+
+        for dpi in PDF_PAGE_ALLOWED_DPI:
+            page_height = image.size[1] / dpi
+            if best_height is None or abs(page_height - PDF_PAGE_TARGET_HEIGHT) < abs(best_height - PDF_PAGE_TARGET_HEIGHT):
+                best_height = page_height
+                best_dpi = dpi
+
+        image.save(pdf_file, "pdf", save_all=True, dpi=(best_dpi, best_dpi))
         image.close()
 
     pdf_data = pdf_file.getvalue()
@@ -495,9 +670,8 @@ def optimize_jpeg_image_quality(jpeg_image, desired_size):
     return best_raw_media, best_quality
 
 
-def get_pdf_page_size(pdf_data, resource_name, page_num):
-    raw_media_file = io.BytesIO(pdf_data)
-    pdf = pypdf.PdfReader(raw_media_file)
+def get_pdf_page_size(pdf_data, resource_name, page_num, pdf_cache=None):
+    pdf = get_pdf_reader(pdf_data, pdf_cache)
     page = pdf.pages[page_num - 1]
 
     if page.user_unit != 1:
@@ -510,9 +684,8 @@ def get_pdf_page_size(pdf_data, resource_name, page_num):
     return (crop_width, crop_height) if crop_width * crop_height <= media_width * media_height else (media_width, media_height)
 
 
-def show_pdf_page_boxes(pdf_data, resource_name, page_num):
-    raw_media_file = io.BytesIO(pdf_data)
-    pdf = pypdf.PdfReader(raw_media_file)
+def show_pdf_page_boxes(pdf_data, resource_name, page_num, pdf_cache=None):
+    pdf = get_pdf_reader(pdf_data, pdf_cache)
     page = pdf.pages[page_num - 1]
 
     def box_repr(box):
@@ -535,7 +708,6 @@ def box_size(box):
 
 
 def crop_image(raw_media, resource_name, resource_width, resource_height, margin_left, margin_right, margin_top, margin_bottom):
-
     with disable_debug_log():
         img = Image.open(io.BytesIO(raw_media))
         orig_width, orig_height = img.size

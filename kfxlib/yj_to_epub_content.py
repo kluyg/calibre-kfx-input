@@ -14,7 +14,7 @@ from .yj_to_epub_properties import (REVERSE_HERITABLE_PROPERTIES)
 
 
 __license__ = "GPL v3"
-__copyright__ = "2016-2025, John Howell <jhowell@acm.org>"
+__copyright__ = "2016-2026, John Howell <jhowell@acm.org>"
 
 FIX_WIDE_UNICODE_OFFSETS = False
 CONSOLIDATE_HTML = True
@@ -101,6 +101,7 @@ class KFX_EPUB_Content(object):
         self.missing_kfx_styles = set()
         self.reported_characters = set()
         self.text_combine_in_use = False
+        self.used_dictionary_rules = set()
 
     def process_reading_order(self):
         used_sections = set()
@@ -208,6 +209,10 @@ class KFX_EPUB_Content(object):
         self.pop_context()
 
     def process_page_spread_page_template(self, page_template, section_name, page_spread="", parent_template_id=None, is_section=True):
+        if self.DEBUG:
+            log.debug("process_page_spread_page_template: page_template=%s, section_name=%s, page_spread=%s" % (
+                repr(page_template), section_name, page_spread))
+
         if ion_type(page_template) is IonSymbol:
             page_template = self.get_fragment(ftype="$608", fid=page_template)
 
@@ -250,9 +255,17 @@ class KFX_EPUB_Content(object):
             page_property = left_property if self.page_progression_direction == "ltr" else right_property
 
             for page_template_ in story.pop("$146", []):
-                self.process_page_spread_page_template(page_template_, section_name, page_property, parent_template_id, is_section=False)
-                page_property = left_property if page_property == right_property else right_property
-                parent_template_id = None
+                type_ = page_template_.get("$159")
+                if type_ == "$269":
+                    book_part = self.book_parts[-1]
+                    self.process_content(page_template_, book_part.body(), book_part, self.writing_mode, is_section=True)
+                else:
+                    if type_ != "$270":
+                        log.error("Unexpected type %s in section %s page spread content" % (type_, section_name))
+
+                    self.process_page_spread_page_template(page_template_, section_name, page_property, parent_template_id, is_section=False)
+                    page_property = left_property if page_property == right_property else right_property
+                    parent_template_id = None
 
             self.pop_context()
             self.check_empty(story, "story %s" % story_name)
@@ -300,6 +313,15 @@ class KFX_EPUB_Content(object):
             page_template.pop("$156")
             page_template.pop("$656")
 
+            virtual_panel = page_template.pop("$434", None)
+            if virtual_panel is None:
+                if self.is_comic and not self.region_magnification:
+                    log.error("Section %s has missing virtual panel in comic without region magnification" % section_name)
+            elif virtual_panel == "$441" and self.virtual_panels_allowed:
+                self.virtual_panels = True
+            else:
+                log.warning("Unexpected %s page_template virtual_panel: %s" % (self.book_type, virtual_panel))
+
             connected_pagination = page_template.pop("$655", 0)
             if connected_pagination != 2:
                 log.error("Unexpected connected_pagination: %d" % connected_pagination)
@@ -313,9 +335,17 @@ class KFX_EPUB_Content(object):
             self.push_context("story %s" % story_name)
 
             for page_template_ in story.pop("$146", []):
-                self.process_page_spread_page_template(
-                        page_template_, section_name, "rendition:page-spread-center", parent_template_id, is_section=False)
-                parent_template_id = None
+                type_ = page_template_.get("$159")
+                if type_ == "$269":
+                    book_part = self.book_parts[-1]
+                    self.process_content(page_template_, book_part.body(), book_part, self.writing_mode, is_section=True)
+                else:
+                    if type_ != "$270":
+                        log.error("Unexpected type %s in section %s page spread center content" % (type_, section_name))
+
+                    self.process_page_spread_page_template(
+                            page_template_, section_name, "rendition:page-spread-center", parent_template_id, is_section=False)
+                    parent_template_id = None
 
             self.pop_context()
             self.check_empty(story, "story %s" % story_name)
@@ -508,6 +538,56 @@ class KFX_EPUB_Content(object):
                 final_content = content_list[-1]
                 if "$176" in final_content:
                     final_content.pop("$176")
+
+            if "yj.dictionary.term" in content or "yj.dictionary.unnormalized_term" in content or "yj.dictionary.rules" in content:
+
+                content_elem.tag = IDX_ENTRY
+                content_elem.set("scriptable", "yes")
+
+                dictionary_terms = content.pop("yj.dictionary.term", [])
+                if ion_type(dictionary_terms) is IonString:
+                    dictionary_terms = [dictionary_terms]
+
+                dictionary_unnormalized_terms = content.pop("yj.dictionary.unnormalized_term", [])
+                if ion_type(dictionary_unnormalized_terms) is IonString:
+                    dictionary_unnormalized_terms = [dictionary_unnormalized_terms]
+
+                if dictionary_unnormalized_terms and len(dictionary_unnormalized_terms) != len(dictionary_terms):
+                    log.warning("%d dictionary_terms, %d dictionary_unnormalized_terms" % (
+                                len(dictionary_terms), len(dictionary_unnormalized_terms)))
+
+                orthography = dictionary_terms[-1]
+                dictionary_word_rules = []
+                dictionary_rules = content.pop("yj.dictionary.rules", [])
+                if dictionary_rules and ion_type(dictionary_rules[0]) is IonStruct:
+                    for dictionary_rule in dictionary_rules:
+                        dictionary_word = dictionary_rule.pop("yj.dictionary.word")
+                        dictionary_word_rules.append((dictionary_word, dictionary_rule.pop("yj.dictionary.rules")))
+                        if dictionary_word in dictionary_terms:
+                            orthography = dictionary_word
+                        self.check_empty(dictionary_rule, "yj.dictionary.rules for %s" % dictionary_word)
+                else:
+                    dictionary_word_rules.append((orthography, dictionary_rules))
+
+                inflections = [word for word in dictionary_terms if word != orthography]
+
+                for dictionary_word, dictionary_rules in dictionary_word_rules:
+                    for rule_id in dictionary_rules:
+                        self.used_dictionary_rules.add(rule_id)
+                        if rule_id in self.dictionary_rules:
+                            inflection = self.unapply_dictionary_rule(dictionary_word, self.dictionary_rules[rule_id])
+                            if inflection not in inflections:
+                                inflections.append(inflection)
+
+                idx_orth = etree.SubElement(content_elem, IDX_ORTH)
+                idx_orth.set("value", orthography)
+
+                idx_orth.text = ""
+
+                for inflection in inflections:
+                    idx_infl = etree.SubElement(idx_orth, IDX_INFL)
+                    idx_iform = etree.SubElement(idx_infl, IDX_IFORM)
+                    idx_iform.set("value", inflection)
 
             is_scale_fit_layout = layout == "$326"
 
@@ -747,8 +827,12 @@ class KFX_EPUB_Content(object):
                     col_fmt.pop("$698", False)
                     col_fmt.pop("yj.conversion.source_attr_width", None)
                     col_fmt.pop("yj.conversion.source_style_width", None)
+                    col_fmt.pop("box_align", None)
+                    col_fmt.pop("fit_width", None)
 
-                    self.add_style(col_elem, self.convert_yj_properties(col_fmt))
+                    col_style = self.convert_yj_properties(col_fmt)
+                    self.fix_vertical_align_properties(col_elem, col_style)
+                    self.add_style(col_elem, col_style)
 
             if "$700" in content:
                 for row, col in content.pop("$700", []):
@@ -1107,21 +1191,22 @@ class KFX_EPUB_Content(object):
         if (dropcap_lines and not dropcap_chars) or dropcap_chars < 0 or dropcap_lines < 0:
             log.error("%s has dropcap_chars %d with dropcap_lines %d" % (self.content_context, dropcap_chars, dropcap_lines))
         elif dropcap_chars and dropcap_lines:
-            if content_type not in ["$269", "$277", "$270"]:
-                log.error("%s id %s has unexpected dropcap in %s" % (self.content_context, location_id, content_type))
+            if content_type not in ["$269", "$277", "$270", "$271"]:
+                log.warning("%s id %s has unexpected dropcap in %s" % (self.content_context, location_id, content_type))
 
             dropcap_style_event = {IS("$143"): 0, IS("$144"): dropcap_chars, IS("$125"): dropcap_lines}
 
             if "$173" in content:
                 dropcap_style_event[IS("$173")] = content["$173"]
 
-            style_events.append(dropcap_style_event)
+            style_events.insert(0, dropcap_style_event)
 
         for style_event in style_events:
             event_offset = style_event.pop("$143")
             event_length = style_event.pop("$144")
+            is_dropcap = "$125" in style_event
 
-            event_elem = self.find_or_create_style_event_element(content_elem, event_offset, event_length)
+            event_elem = self.find_or_create_style_event_element(content_elem, event_offset, event_length, is_dropcap)
             if event_elem is None:
                 break
 
@@ -1144,7 +1229,7 @@ class KFX_EPUB_Content(object):
                     if ruby_offset != next_ruby_offset:
                         log.error("Unexpected ruby offset %d, expected %d" % (ruby_offset, next_ruby_offset))
 
-                    rb_elem = self.find_or_create_style_event_element(event_elem, ruby_offset, ruby_length)
+                    rb_elem = self.find_or_create_style_event_element(event_elem, ruby_offset, ruby_length, False)
                     if rb_elem is None:
                         break
 
@@ -1196,7 +1281,7 @@ class KFX_EPUB_Content(object):
                 if model != "$606":
                     log.warning("%s has style_event model=%s" % (self.content_context, model))
 
-            if "$125" in style_event:
+            if is_dropcap:
                 self.add_style(event_elem, {
                         "float": "left", "font-size": value_str(style_event.pop("$125"), "em"),
                         "line-height": "100%", "margin-top": "0", "margin-right": "0.1em", "margin-bottom": "0"})
@@ -1311,6 +1396,12 @@ class KFX_EPUB_Content(object):
 
                 container_elem, container_style = self.create_container(content_elem, content_style, "div", BLOCK_CONTAINER_PROPERTIES)
 
+                if "float" in container_style:
+                    width_or_height = "width" if writing_mode != "vertical-rl" else "height"
+                    if width_or_height in content_style and content_style[width_or_height].endswith("%"):
+                        container_style[width_or_height] = content_style[width_or_height]
+                        content_style[width_or_height] = "100%"
+
                 if "-kfx-box-align" in container_style and not fit_width:
                     container_style["text-align"] = container_style.pop("-kfx-box-align")
 
@@ -1359,18 +1450,13 @@ class KFX_EPUB_Content(object):
                         self.set_style(width_elem, child_style)
 
             if "-kfx-box-align" in content_style:
-                if "float" in content_style:
-                    log.error("box-align %s with float %s in %s" % (
-                            content_style["-kfx-box-align"], content_style["float"], book_part.filename))
-                    content_style.pop("-kfx-box-align")
-                else:
-                    container_elem, container_style = self.create_container(
-                        content_elem, content_style, "div", BLOCK_ALIGNED_CONTAINER_PROPERTIES)
-                    container_style["text-align"] = container_style.pop("-kfx-box-align")
-                    self.fix_vertical_align_properties(content_elem, content_style)
-                    self.set_style(content_elem, content_style)
-                    content_elem = container_elem
-                    content_style = container_style
+                container_elem, container_style = self.create_container(
+                    content_elem, content_style, "div", BLOCK_ALIGNED_CONTAINER_PROPERTIES)
+                container_style["text-align"] = container_style.pop("-kfx-box-align")
+                self.fix_vertical_align_properties(content_elem, content_style)
+                self.set_style(content_elem, content_style)
+                content_elem = container_elem
+                content_style = container_style
 
         if "-kfx-box-align" in content_style:
             if content_elem.tag not in ["div", "hr", "img", "li", "ol", "table", "ul"]:
@@ -1537,11 +1623,11 @@ class KFX_EPUB_Content(object):
 
         return "".join(texts)
 
-    def locate_offset(self, root, offset_query, split_after=False, zero_len=False):
+    def locate_offset(self, root, offset_query, split_after=False, zero_len=False, is_dropcap=False):
         if self.DEBUG:
-            log.debug("locating offset %d in %s" % (offset_query, etree.tostring(root)))
+            log.debug("locating offset %d %sin %s" % (offset_query, "dropcap " if is_dropcap else "", etree.tostring(root)))
 
-        result = self.locate_offset_in(root, offset_query, split_after, zero_len)
+        result = self.locate_offset_in(root, offset_query, split_after, zero_len, is_dropcap)
 
         if not isinstance(result, int):
             return result
@@ -1549,12 +1635,16 @@ class KFX_EPUB_Content(object):
         if result == 0 and not split_after:
             return etree.SubElement(root, "span")
 
-        log.error("locate_offset failed to find offset %d (remaining=%d, split_after=%s) in %s" % (
-                            offset_query, result, str(split_after), etree.tostring(root)))
+        if is_dropcap:
+            log.warning("Dropcap position %d exceeds content: %s" % (offset_query, etree.tostring(root)))
+            return etree.SubElement(root, "span")
+
+        log.error("locate_offset failed to find offset %d (remaining=%d, split_after=%s, dropcap=%s) in %s" % (
+                            offset_query, result, str(split_after), str(is_dropcap), etree.tostring(root)))
 
         return None
 
-    def locate_offset_in(self, elem, offset_query, split_after, zero_len):
+    def locate_offset_in(self, elem, offset_query, split_after, zero_len, is_dropcap):
 
         if offset_query < 0:
             return offset_query
@@ -1603,13 +1693,16 @@ class KFX_EPUB_Content(object):
             if elem.text:
                 log.error("locate_offset found text in %s element" % elem.tag)
 
-            if elem.tag in {"img", SVG, MATH} or self.get_style(elem).get("-kfx-render") == "inline":
+            if is_dropcap and self.get_style(elem).get("float"):
+                scan_children = False
+
+            elif elem.tag in {"img", SVG, MATH} or self.get_style(elem).get("-kfx-render") == "inline":
+                scan_children = False
 
                 if offset_query == 0:
                     return elem
 
                 offset_query -= 1
-                scan_children = False
 
             elif elem.tag in {"a", "aside", "div", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ruby", "rb"}:
                 scan_children = True
@@ -1623,7 +1716,7 @@ class KFX_EPUB_Content(object):
 
         if scan_children:
             for e in elem.iterfind("*"):
-                result = self.locate_offset_in(e, offset_query, split_after, zero_len)
+                result = self.locate_offset_in(e, offset_query, split_after, zero_len, is_dropcap)
 
                 if not isinstance(result, int):
                     return result
@@ -1816,16 +1909,16 @@ class KFX_EPUB_Content(object):
         elem.append(new_elem)
         return new_elem
 
-    def find_or_create_style_event_element(self, content_elem, event_offset, event_length):
+    def find_or_create_style_event_element(self, content_elem, event_offset, event_length, is_dropcap):
 
         if event_length <= 0:
             raise Exception("%s style event has length: %s" % (self.content_context, event_length))
 
-        first = self.locate_offset(content_elem, event_offset, split_after=False)
+        first = self.locate_offset(content_elem, event_offset, split_after=False, is_dropcap=is_dropcap)
         if first is None:
             return None
 
-        last = self.locate_offset(content_elem, event_offset + event_length - 1, split_after=True)
+        last = self.locate_offset(content_elem, event_offset + event_length - 1, split_after=True, is_dropcap=is_dropcap)
 
         if last is None or first is last:
             return first
@@ -1866,7 +1959,7 @@ class KFX_EPUB_Content(object):
             else:
                 log.info("first: %s" % etree.tostring(first))
                 log.info("last: %s" % etree.tostring(last))
-                log.error("%s style event first and last have different parents: offset %d len %d: %s" % (
+                log.warning("%s style event first and last have different parents: offset %d len %d: %s" % (
                         self.content_context, event_offset, event_length, etree.tostring(content_elem)))
                 return None
 

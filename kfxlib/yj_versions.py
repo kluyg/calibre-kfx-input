@@ -1,6 +1,6 @@
 
 __license__ = "GPL v3"
-__copyright__ = "2016-2025, John Howell <jhowell@acm.org>"
+__copyright__ = "2016-2026, John Howell <jhowell@acm.org>"
 
 
 ANY = True
@@ -15,6 +15,8 @@ MOP_SUPPORTED = "MOP_SUPPORTED"
 NMDL_NOTE = "NMDL_NOTE"
 NMDL_NOTE_V2 = "NMDL_NOTE_V2",
 NMDL_NOTE_V3 = "NMDL_NOTE_V3",
+NMDL_NOTE_V4 = "NMDL_NOTE_V4",
+NMDL_NOTE_V5 = "NMDL_NOTE_V5",
 SUPPORTS_HD_V1 = "SUPPORTS_HD_V1"
 SUPPORTS_HDV_V1 = "SUPPORTS_HDV_V1"
 SUPPORTS_HDV_V2 = "SUPPORTS_HDV_V2"
@@ -72,9 +74,12 @@ YJ_REFLOWABLE_V13 = "YJ_REFLOWABLE_V13"
 YJ_REFLOWABLE_V14 = "YJ_REFLOWABLE_V14"
 YJ_REFLOWABLE_AR_v1 = "YJ_REFLOWABLE_AR_v1"
 YJ_REFLOWABLE_CN_v1 = "YJ_REFLOWABLE_CN_v1"
+YJ_REFLOWABLE_FA_V1 = "YJ_REFLOWABLE_FA_V1"
+YJ_REFLOWABLE_HE_V1 = "YJ_REFLOWABLE_HE_V1"
 YJ_REFLOWABLE_INDIC_V1 = "YJ_REFLOWABLE_INDIC_V1"
 YJ_REFLOWABLE_JP_v1 = "YJ_REFLOWABLE_JP_v1"
 YJ_REFLOWABLE_LANG_EXPANSION_V1 = "YJ_REFLOWABLE_LANG_EXPANSION_V1"
+YJ_REFLOWABLE_LANG_EXPANSION_V2 = "YJ_REFLOWABLE_LANG_EXPANSION_V2"
 YJ_REFLOWABLE_LARGESECTION = "YJ_REFLOWABLE_LARGESECTION"
 YJ_REFLOWABLE_TABLESv1 = "YJ_REFLOWABLE_TABLESv1"
 YJ_REFLOWABLE_TABLESv2 = "YJ_REFLOWABLE_TABLESv2"
@@ -236,6 +241,8 @@ KNOWN_FEATURES = {
         "note": {
             2: NMDL_NOTE_V2,
             3: NMDL_NOTE_V3,
+            4: NMDL_NOTE_V4,
+            5: NMDL_NOTE_V5,
             },
         },
 
@@ -247,6 +254,14 @@ KNOWN_FEATURES = {
 
         "cn-reflow-language": {
             1: YJ_REFLOWABLE_CN_v1,
+            },
+
+        "fa-reflow-language": {
+            1: YJ_REFLOWABLE_FA_V1,
+            },
+
+        "he-reflow-language": {
+            1: YJ_REFLOWABLE_HE_V1,
             },
 
         "indic-reflow-language": {
@@ -264,6 +279,7 @@ KNOWN_FEATURES = {
             5: YJJPV_V5,
             6: YJJPV_V6,
             7: YJJPV_V7,
+            8: YJJPV_V8,
             },
 
         "reflow-language": {
@@ -629,6 +645,18 @@ KNOWN_METADATA = {
             "1.99.0.0",
             "1.100.0.0",
             "1.101.0.0",
+            "1.102.0.0",
+            "1.103.0.0",
+            "1.104.0.0",
+            "1.105.0.0",
+            "1.106.0.0",
+            "1.107.0.0",
+            "1.108.0.0",
+            "1.109.0.0",
+            "1.110.0.0",
+            "1.111.0.0",
+            "1.112.0.0",
+            "1.113.0.0",
 
             "3.0.0",
             "3.1.0",
@@ -741,6 +769,18 @@ KNOWN_METADATA = {
             "3.92.0",
             "3.93.0",
             "3.94.0",
+            "3.95.0",
+            "3.96.0",
+            "3.97.0",
+            "3.98.0",
+            "3.99.0",
+            "3.100.0",
+            "3.101.0",
+            "3.102.0",
+            "3.103.0",
+            "3.104.0",
+            "3.105.0",
+            "3.106.0",
             }
 
     },
@@ -752,6 +792,9 @@ KNOWN_METADATA = {
             },
 
         "graphical_highlights": {1},
+        "yj_default_navigation_mode": {
+            "swipe_and_scroll",
+        },
         "yj_double_page_spread": {1},
         "yj_facing_page": {1},
         "yj_fixed_layout": {
@@ -759,6 +802,9 @@ KNOWN_METADATA = {
             2,
             3,
             },
+        "yj_scroll_capability": {
+            "toc_scroll_v1",
+        },
         "yj_has_animations": {1},
         "yj_has_text_popups": {1},
         "yj_illustrated_layout": {1},
@@ -892,6 +938,10 @@ KNOWN_METADATA = {
             832,
             833,
             834,
+            851,
+            852,
+            853,
+            859,
             },
         },
     }
@@ -1031,6 +1081,7 @@ KINDLE_VERSION_CAPABILITIES = {
     "5.16.6": [YJ_AUDIO_V3, YJ_CONDITIONAL_STRUCTURE_V1, YJ_PUBLISHER_PANELS_V3, YJ_VIDEO_V3],
     "5.18.1": [YJ_PUBLISHER_PANELS_V4, YJ_REFLOWABLE_TABLESv10, YJ_REFLOWABLE_TABLESv8, YJ_REFLOWABLE_TABLESv9, YJ_TEXT_POPUPS_V1],
     "5.18.2": [YJ_MATHML_V1],
+    "5.18.5": [YJ_REFLOWABLE_FA_V1, YJ_REFLOWABLE_HE_V1, YJ_REFLOWABLE_LANG_EXPANSION_V2],
     }
 
 
@@ -1065,8 +1116,14 @@ def kindle_feature_version(cat, key, val):
 
 
 def is_known_metadata(cat, key, val):
-    vals = KNOWN_METADATA.get(cat, {}).get(key, {})
-    return vals is ANY or val in vals
+    if isinstance(val, list):
+        for v in val:
+            if not is_known_metadata(cat, key, v):
+                return False
+        return True
+    else:
+        vals = KNOWN_METADATA.get(cat, {}).get(key, {})
+        return vals is ANY or val in vals
 
 
 def is_known_aux_metadata(key, val):

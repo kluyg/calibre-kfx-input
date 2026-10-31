@@ -8,7 +8,7 @@ from .yj_structure import APPROXIMATE_PAGE_LIST
 
 
 __license__ = "GPL v3"
-__copyright__ = "2016-2025, John Howell <jhowell@acm.org>"
+__copyright__ = "2016-2026, John Howell <jhowell@acm.org>"
 
 
 REPORT_POSITION_DATA = False
@@ -146,7 +146,7 @@ class BookPosLoc(object):
             pending_story_names = []
 
             def extract_position_data(data, current_eid, content_key, list_index, list_max, advance, note_refs):
-                def have_content(eid, length, advance_, allow_zero=True, match_zero_len=False, text=None, image_resource=None):
+                def have_content(eid, length, advance_, allow_zero=True, match_zero_len=False, text=None, image_resource=None, kvg_image=False):
                     if eid is None:
                         return
 
@@ -155,7 +155,7 @@ class BookPosLoc(object):
 
                     eid_offset = self.cpi_pid_for_offset_ - eid_start_pos[eid]
 
-                    if note_refs and (text or image_resource):
+                    if note_refs and (text or image_resource or kvg_image):
                         note_refs_copy = list(note_refs)
                         note_refs.clear()
                         text_len = len(text) if text else 1
@@ -395,7 +395,7 @@ class BookPosLoc(object):
                     save_cpi_pid_for_offset = self.cpi_pid_for_offset_
 
                     if typ in ["$596", "$271", "$272", "$274"]:
-                        have_content(current_eid, 1, advance, image_resource=data.get("$175") if typ == "$271" else None)
+                        have_content(current_eid, 1, advance, image_resource=data.get("$175") if typ == "$271" else None, kvg_image=typ == "$272")
                     elif typ in ["$270", "$277", "$269", "$151"]:
                         for ct in ["$145", "$146", "$176"]:
                             if ct in data:
@@ -477,7 +477,7 @@ class BookPosLoc(object):
                     if "$683" in data:
                         extract_position_data(data["$683"], current_eid, "$683", None, None, advance, note_refs)
 
-                    if "$749" in data:
+                    if "$749" in data and ion_type(data["$749"]) is IonSymbol:
                         extract_position_data(self.fragments[YJFragmentKey(ftype="$259", fid=data["$749"])],
                                               None, "$259", None, None, advance, note_refs)
 

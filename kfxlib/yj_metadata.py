@@ -16,7 +16,7 @@ from .yj_versions import (
 
 
 __license__ = "GPL v3"
-__copyright__ = "2016-2025, John Howell <jhowell@acm.org>"
+__copyright__ = "2016-2026, John Howell <jhowell@acm.org>"
 
 
 DEBUG_COVER_PAGES = False
@@ -619,14 +619,13 @@ class BookMetadata(object):
         data = cover_image_data[1]
         width, height = image_size(data)
 
-        if width != orig_width or height != orig_height:
-            try:
-                self.check_cover_section_and_storyline(cover_image, orig_width, orig_height)
-            except Exception as e:
-                log.error("The existing cover page uses an unsupported format and cannot be replaced: %s" % str(e))
-                return None
-
-            self.update_cover_section_and_storyline(orig_width, orig_height, width, height)
+        try:
+            self.check_cover_section_and_storyline(cover_image, orig_width, orig_height)
+        except Exception as e:
+            log.warning("The first page cannot be replaced by the new cover: %s" % str(e))
+        else:
+            if width != orig_width or height != orig_height:
+                self.update_cover_section_and_storyline(orig_width, orig_height, width, height)
 
         self.update_image_resource_and_media(cover_image, data, fmt, width, height)
 
@@ -773,7 +772,7 @@ class BookMetadata(object):
 
             cover_resource = self.fragments.get(ftype="$164", fid=resource_name).value
             if cover_resource[IS("$161")] == "$565" and not allow_pdf:
-                raise Exception("cover page uses a PDF image")
+                raise Exception("First page uses a PDF image")
 
             if expected_resource is not None and resource_name != expected_resource:
                 raise Exception("First page does not use expected cover image")

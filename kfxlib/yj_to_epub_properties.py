@@ -11,7 +11,7 @@ from .utilities import (get_url_filename, list_symbols, natural_sort_key, remove
 
 
 __license__ = "GPL v3"
-__copyright__ = "2016-2025, John Howell <jhowell@acm.org>"
+__copyright__ = "2016-2026, John Howell <jhowell@acm.org>"
 
 
 STYLE_TEST = False
@@ -648,9 +648,10 @@ YJ_LENGTH_UNITS = {
 
 
 COLOR_YJ_PROPERTIES = {
-    "$83", "$86", "$85", "$87", "$84", "$116",
-    "$498", "$70", "$121", "$105", "$555", "$28", "$75",
-    "$21", "$19", "$718", "$24",
+    "$83", "$86", "$85", "$87", "$84", "$498",
+    "$116", "$70", "$121", "$105", "$555",
+    "$28", "$75", "$21", "$19", "$718",
+    "$24",
     }
 
 COLOR_NAME = {
@@ -671,11 +672,11 @@ COLOR_NAME = {
     "#ffffff": "white",
     }
 
-COLOR_NAMES = set(COLOR_NAME.values())
-
 COLOR_HEX = {}
 for h, n in COLOR_NAME.items():
     COLOR_HEX[n] = h
+
+COLOR_NAMES = set(COLOR_HEX.keys())
 
 
 GENERIC_FONT_NAMES = {
@@ -1171,7 +1172,7 @@ class KFX_EPUB_Properties(object):
 
         return self.Style(declarations)
 
-    def property_value(self, yj_property_name, yj_value, svg=False):
+    def property_value(self, yj_property_name, yj_value, svg=False, transform_matrix_swap=False):
         property_info = YJ_PROPERTY_INFO.get(yj_property_name, None)
         value_map = property_info.values if property_info is not None else None
 
@@ -1331,6 +1332,9 @@ class KFX_EPUB_Properties(object):
             if yj_property_name == "$650":
                 value = self.process_polygon(yj_value)
 
+            elif yj_property_name == "vertex_list" or yj_property_name == "$851":
+                value = self.process_vertex_list(yj_value)
+
             elif yj_property_name == "$646" and len(yj_value) > 0:
                 values = []
                 for collision in yj_value:
@@ -1342,7 +1346,7 @@ class KFX_EPUB_Properties(object):
                 value = " ".join(sorted(values))
 
             elif yj_property_name == "$98":
-                value = self.process_transform(yj_value, svg)
+                value = self.process_transform(yj_value, svg=svg, transform_matrix_swap=transform_matrix_swap)
 
             elif yj_property_name == "$497":
                 values = []
@@ -2002,8 +2006,11 @@ class KFX_EPUB_Properties(object):
 
             if elem.tag != "img":
                 ineffective_properties.extend([
-                        "height", "width", "max-height", "max-width", "overflow",
+                        "height", "width", "max-height", "max-width",
                         "-amzn-page-align", "-amzn-page-footer", "-amzn-page-header"])
+
+                if sty.get("white-space", "") != "nowrap":
+                    ineffective_properties.extend(["overflow"])
 
         if ineffective_properties:
             ineffective_sty = sty.partition(property_names=ineffective_properties, modify=False)
@@ -2084,6 +2091,9 @@ class KFX_EPUB_Properties(object):
         return name
 
     def fix_language(self, lang):
+        if len(lang) > 2 and lang[2] == "_":
+            lang = lang.replace("_", "-")
+
         prefix, sep, suffix = lang.partition("-")
 
         if len(suffix) < 4:
@@ -2094,10 +2104,10 @@ class KFX_EPUB_Properties(object):
         return prefix + sep + suffix
 
     def fix_color_value(self, value):
-        if isstring(value) and not re.match(r"^[0-9]+$", value):
+        if isstring(value) and not re.match(r"^-?[0-9]+$", value):
             return value
 
-        color = int(value)
+        color = int(value) & 0xffffffff
         return self.color_str(color, self.int_to_alpha(color >> 24))
 
     def add_color_opacity(self, value, opacity):

@@ -7,7 +7,7 @@ from calibre.gui2.convert import Widget
 
 
 __license__ = "GPL v3"
-__copyright__ = "2017-2025, John Howell <jhowell@acm.org>"
+__copyright__ = "2017-2026, John Howell <jhowell@acm.org>"
 
 # the file name kfx_input and class name PluginWidget are required for calibre to access this properly
 # see config_widget_for_input_plugin() in gui2/convert/__init__.py

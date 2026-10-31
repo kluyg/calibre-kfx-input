@@ -3,28 +3,29 @@
 from functools import partial
 import html
 import os
-import platform
+import pickle
 import re
-import sys
 import time
 import traceback
 
 from PyQt5.Qt import (Qt, QApplication, QIcon, QMenu, QProgressDialog, QToolButton)
 
-from calibre.constants import (get_version, numeric_version)
-from calibre.gui2 import (error_dialog, info_dialog, open_url, question_dialog)
+from calibre.constants import numeric_version
+from calibre.gui2 import (Dispatcher, error_dialog, open_url, question_dialog)
 from calibre.gui2.actions import InterfaceAction
 from calibre.ptempfile import PersistentTemporaryFile
 from calibre.utils.logging import (ANSIStream, GUILog)
 
-from calibre_plugins.kfx_input import (get_symbol_catalog_filename, KFXInput)
+from calibre_plugins.kfx_input import KFXInput
 from calibre_plugins.kfx_input.action_base import (ActionFromKFX, get_icons)
-from calibre_plugins.kfx_input.config import config_split_landscape_comic_images
-from calibre_plugins.kfx_input.kfxlib import (file_write_binary, JobLog, KFXDRMError, set_logger, YJ_Book)
+from calibre_plugins.kfx_input.config import (
+    config_show_completion_popup, COMPLETION_POPUP_ALWAYS, COMPLETION_POPUP_ON_ERROR)
+from calibre_plugins.kfx_input.jobs import (CalibreBook, html_to_text, value_unit)
+from calibre_plugins.kfx_input.kfxlib import (KFXDRMError, set_logger, YJ_Book)
 
 
 __license__ = "GPL v3"
-__copyright__ = "2017-2025, John Howell <jhowell@acm.org>"
+__copyright__ = "2017-2026, John Howell <jhowell@acm.org>"
 
 # resources contained in the plugin zip file
 PLUGIN_ICON = "from_kfx_icon.png"
@@ -66,20 +67,20 @@ class FromKFXAction(InterfaceAction):
 
         self.convert_book_to_epub_action = self.create_menu_action(
             m, "FromKFXConvertBooksEPUB",
-            "Convert selected book to EPUB", "convert.png",
-            description="Convert selected book from KFX format to EPUB",
+            "Convert selected to EPUB", "convert.png",
+            description="Convert selected book(s) from KFX format to EPUB",
             triggered=partial(self.perform_conversion, "epub"))
 
         self.convert_book_to_pdf_action = self.create_menu_action(
             m, "FromKFXConvertBooksPDF",
-            "Convert selected book to PDF", "convert.png",
-            description="Convert selected book from KFX format to PDF",
+            "Convert selected to PDF", "convert.png",
+            description="Convert selected book(s) from KFX format to PDF",
             triggered=partial(self.perform_conversion, "pdf"))
 
         self.convert_book_to_cbz_action = self.create_menu_action(
             m, "FromKFXConvertBooksCBZ",
-            "Convert selected book to CBZ", "convert.png",
-            description="Convert selected book from KFX format to CBZ",
+            "Convert selected to CBZ", "convert.png",
+            description="Convert selected book(s) from KFX format to CBZ",
             triggered=partial(self.perform_conversion, "cbz"))
 
         m.addSeparator()
@@ -103,7 +104,7 @@ class FromKFXAction(InterfaceAction):
 
         self.input_format_error_action = self.add_menu_action(
             m, "(Selected book has no KFX format)", "dialog_error.png",
-            "Book does not contain KFX, KFX-ZIP, or KPF format - Import a book in KFX format to be converted", enabled=False)
+            "Book does not contain KFX, KFX-ZIP, or KPF format", enabled=False)
 
         self.drm_error_action = self.add_menu_action(
             m, "(Selected book has DRM)", "dialog_error.png",
@@ -111,14 +112,18 @@ class FromKFXAction(InterfaceAction):
 
         self.select_none_error_action = self.add_menu_action(
             m, "(No selected book)", "dialog_error.png",
-            "No book is selected - Select a single book with KFX format for conversion", enabled=False)
+            "No book is selected - Select a book with KFX format for conversion", enabled=False)
 
         self.select_multiple_error_action = self.add_menu_action(
             m, "(Multiple selected books)", "dialog_error.png",
             "Multiple books are selected - Select a single book with KFX format for conversion", enabled=False)
 
+        self.select_multiple_action = self.add_menu_action(
+            m, "(Multiple selected books)", "dialog_information.png",
+            "Multiple books are selected - Those with KFX format will be converted", enabled=False)
+
         self.format_actions = {
-            #"kfx": self.add_menu_action(m, "(Found KFX format)", "dialog_error.png", "", enabled=False),
+            #"kfx": self.add_menu_action(m, "(Found KFX format)", "dialog_information.png", "", enabled=False),
             "kfx-zip": self.add_menu_action(m, "(Found KFX-ZIP format)", "dialog_error.png", "", enabled=False),
             "kpf": self.add_menu_action(m, "(Found KPF format)", "dialog_error.png", "", enabled=False)
             }
@@ -154,16 +159,15 @@ class FromKFXAction(InterfaceAction):
                                 input_file_name = db.format(book_id, input_format, as_file=False, as_path=True, preserve_filename=True)
                                 set_logger()
                                 book = YJ_Book(input_file_name)
-                                book.decode_book(retain_yj_locals=True)
+                                book.decode_book(retain_yj_locals=True, skip_book_checks=True, skip_dictionary_checks=True)
+                                is_drm_free = True
+                                is_image_based = book.is_image_based_fixed_layout
                             except KFXDRMError:
                                 is_drm_free = is_image_based = False
                             except Exception:
                                 traceback.print_exc()
-                                is_drm_free = True
+                                is_drm_free = True      # assume status
                                 is_image_based = False
-                            else:
-                                is_drm_free = True
-                                is_image_based = book.is_image_based_fixed_layout
 
                             self.status_cache[file_name] = (modified_dt, (is_drm_free, is_image_based))     # cache for fast access
 
@@ -181,7 +185,10 @@ class FromKFXAction(InterfaceAction):
                     else:
                         m.addAction(self.input_format_error_action)
                 else:
-                    m.addAction(self.select_multiple_error_action)
+                    m.addAction(self.select_multiple_action)
+                    m.addAction(self.convert_book_to_epub_action)
+                    m.addAction(self.convert_book_to_pdf_action)
+                    m.addAction(self.convert_book_to_cbz_action)
             else:
                 m.addAction(self.select_none_error_action)
 
@@ -203,131 +210,131 @@ class FromKFXAction(InterfaceAction):
 
     def perform_conversion(self, to_fmt):
         selected_ids = self.gui.library_view.get_selected_ids()
-
         if not selected_ids:
-            error_dialog(self.gui, "No books selected", "Select a single book to enable conversion", show=True)
+            error_dialog(self.gui, "No books selected", "Select one or more books to enable conversion", show=True)
             return
 
-        if len(selected_ids) > 1:
-            error_dialog(self.gui, "Multiple books selected", "Select a single book to enable conversion", show=True)
+        db = self.gui.current_db.new_api
+        calibre_books = []
+        convert_count = overwrite_count = 0
+
+        for book_id in selected_ids:
+            mi = db.get_proxy_metadata(book_id)
+            input_format = self.kfx_format(book_id)
+
+            if input_format:
+                input_file = PersistentTemporaryFile(".%s" % input_format)
+                with input_file:
+                    db.copy_format_to(book_id, input_format, input_file)
+
+                input_filename = input_file.name
+                input_file.close()
+
+                if to_fmt in self.book_formats(book_id):
+                    overwrite_count += 1
+
+                output_file = PersistentTemporaryFile(".%s" % to_fmt)
+                output_filename = output_file.name
+                output_file.close()
+                convert_count += 1
+            else:
+                input_filename = output_filename = None
+
+            calibre_books.append(CalibreBook(
+                id=book_id, authors=mi.authors, title=mi.title, last_modified=mi.last_modified,
+                input_filename=input_filename, output_filename=output_filename, to_fmt=to_fmt))
+
+        if not convert_count:
+            error_dialog(
+                self.gui, "No selected book contains KFX, KFX-ZIP, or KPF format",
+                "Select one or more books with KFX format for conversion", show=True)
             return
 
-        book_id = selected_ids[0]
-
-        input_format = self.kfx_format(book_id)
-        if not input_format:
-            error_dialog(self.gui, "Book does not contain KFX, KFX-ZIP, or KPF format", "Select a single book with KFX format for conversion", show=True)
-            return
-
-        if to_fmt in self.book_formats(book_id):
+        if overwrite_count:
             if not question_dialog(
-                    self.gui, "Format already present",
-                    "<p>The book already contains %s format. If you proceed, it will be overwritten.<p>>Do you want to proceed?" % to_fmt.upper()):
+                    self.gui, "%s format already present in %s" % (to_fmt.upper(), value_unit(overwrite_count, "book")),
+                    "<p>If you proceed, that format will be overwritten.<p>Do you want to proceed?"):
                 return
 
-        self.progress_dialog = ProgressDialog(self.gui, self.name, "Conversion in progress - please wait")
-        db = self.gui.current_db.new_api
-        input_file_name = db.format(book_id, input_format, as_file=False, as_path=True, preserve_filename=True)
-        output_filename = None
-        log = set_logger(JobLog(GUILog2()))
-        msg = Message()
+        self.start_conversion_job(calibre_books)
 
-        try:
-            self.report_version(log)
-            log.info("")
-            log.info("Processing %s" % input_file_name)
-            book = YJ_Book(input_file_name, symbol_catalog_filename=get_symbol_catalog_filename())
-            book.decode_book(retain_yj_locals=True)
+    def start_conversion_job(self, calibre_books):
+        self.gui.job_manager.run_job(Dispatcher(self.conversion_complete), "arbitrary_n", args=[
+                "calibre_plugins.kfx_input.jobs", "convert_process", (pickle.dumps(calibre_books),)],
+                description="Convert from KFX")
 
-            if to_fmt == "epub":
-                try:
-                    from calibre.ebooks.conversion.config import load_defaults
-                    epub2_desired = load_defaults("epub_output").get("epub_version", "2") == "2"
-                except Exception:
-                    log.info("Failed to read default EPUB Output preferences")
-                    epub2_desired = True
+        self.gui.status_bar.show_message("%s conversion started" % self.name, 3000)
 
-                epub_data = book.convert_to_epub(epub2_desired=epub2_desired, progress_fn=self.update_progress)
-                output_filename = PersistentTemporaryFile(".epub").name
-                file_write_binary(output_filename, epub_data)
-                log.info(msg("Converted book to EPUB"))
+    def conversion_complete(self, job):
+        # Called upon completion of a background job
 
-            elif to_fmt == "cbz":
-                if book.is_image_based_fixed_layout:
-                    cbz_data = book.convert_to_cbz(progress_fn=self.update_progress)
-                    if cbz_data:
-                        output_filename = PersistentTemporaryFile(".cbz").name
-                        file_write_binary(output_filename, cbz_data)
-                        log.info(msg("Converted book images to CBZ"))
+        if job.failed:
+            self.gui.job_exception(job, dialog_title="%s conversion job failed!" % self.name)
+            return
+
+        self.gui.status_bar.show_message("%s conversion job completed" % self.name, 3000)
+
+        if not hasattr(job, "html_details"):
+            job.html_details = job.details  # Details from ParallelJob are actually html.
+
+        calibre_books = job.result
+        log = job.html_details
+
+        message = []
+        details = []
+        converted = failed = 0
+
+        if calibre_books:
+            try:
+                db = self.gui.current_db
+                updated_ids = []
+
+                for cbook in calibre_books:
+                    details.append("%s: %s" % (cbook.title, cbook.message))
+
+                    if cbook.success and cbook.id is not None and db.new_api.has_id(cbook.id):
+                        # add format
+                        db.new_api.add_format(cbook.id, cbook.to_fmt, cbook.output_filename, replace=True, run_hooks=False)
+                        os.remove(cbook.output_filename)
+
+                        updated_ids.append(cbook.id)
+                        converted += 1
                     else:
-                        log.error(msg("Failed to create CBZ format"))
-                else:
-                    log.error(msg("Book format does not support CBZ conversion - must be image based fixed-layout"))
-
-            if to_fmt == "pdf":
-                if book.is_image_based_fixed_layout:
-                    pdf_data = book.convert_to_pdf(
-                        split_landscape_comic_images=config_split_landscape_comic_images(), progress_fn=self.update_progress)
-                    if pdf_data:
-                        output_filename = PersistentTemporaryFile(".pdf").name
-                        file_write_binary(output_filename, pdf_data)
-                        log.info(msg("Extracted PDF content" if book.has_pdf_resource else "Converted book images to PDF"))
-                    else:
-                        log.error(msg("Failed to create PDF format"))
-                else:
-                    log.error(msg("Book format does not support PDF conversion - must be image based fixed-layout"))
-            elif book.has_pdf_resource:
-                log.warning("This book contains PDF content. Convert to PDF to extract it.")
-
-            set_logger()
-            self.progress_dialog.hide()
-
-            if output_filename:
-                dialog_title = "Conversion complete"
-                dialog_msg = msg.get()
-                if log.errors:
-                    dialog_title += " with errors"
-                    dialog_msg += " (Errors were detected. Click 'Show details' for more information.)"
-                info_dialog(self.gui, dialog_title, dialog_msg, det_msg=clean_log(log.logger.html), show=True)
-
-                db.add_format(book_id, to_fmt, output_filename, replace=True, run_hooks=False)      # add format
+                        failed += 1
 
                 # Update the gui view to reflect changes to the database
-                self.gui.library_view.model().refresh_ids([id])
-                current = self.gui.library_view.currentIndex()
-                self.gui.library_view.model().current_changed(current, current)
-                self.gui.tags_view.recount()
-            else:
-                error_dialog(self.gui, "Conversion Failed", msg.get(), det_msg=clean_log(log.logger.html), show=True)
+                if updated_ids:
+                    self.gui.library_view.model().refresh_ids(updated_ids)
+                    current = self.gui.library_view.currentIndex()
+                    self.gui.library_view.model().current_changed(current, current)
+                    self.gui.tags_view.recount()
 
-        except KFXDRMError:
-            from calibre.gui2.dialogs.drm_error import DRMErrorMessage
-            set_logger()
-            self.progress_dialog.hide()
-            DRMErrorMessage(self.gui).exec()
+            except Exception as e:
+                traceback.print_exc()
+                error_dialog(self.gui, "Unhandled exception updating formats", repr(e), det_msg=traceback.format_exc(), show=True)
 
-        except UserCanceled:
-            set_logger()
-            self.progress_dialog.hide()
+            if converted:
+                message.append(value_unit(converted, "converted book"))
 
-        except Exception as e:
-            traceback.print_exc()
-            set_logger()
-            self.progress_dialog.hide()
-            error_dialog(
-                self.gui, "Unhandled exception", repr(e),
-                det_msg=clean_log(log.logger.html) + add_text_to_html(repr(e)) + add_text_to_html(traceback.format_exc()),
-                show=True)
+            if failed:
+                message.append(value_unit(failed, "failed conversion"))
+        else:
+            message.append("No results")
+            failed = 0
 
-    def report_version(self, log):
-        try:
-            platform_info = platform.platform()
-        except Exception:
-            platform_info = sys.platform     # handle failure to retrieve platform seen on linux
+        message.append("(click 'View log' for details)")
 
-        log.info("Software versions: %s %s, calibre %s, %s" % (self.name, ".".join([str(v) for v in self.version]),
-                 get_version(), platform_info))
-        log.info("KFX Input plugin help is available at https://www.mobileread.com/forums/showthread.php?t=291290")
+        show_popup = config_show_completion_popup()
+        if show_popup == COMPLETION_POPUP_ALWAYS or (show_popup == COMPLETION_POPUP_ON_ERROR and failed):
+            self.gui.proceed_question(
+                self.proceed_do_nothing, None, log, self.name + " Log",
+                self.name + ": Job complete", ". ".join(message),
+                det_msg=html_to_text("\n\n".join(details)), show_copy_button=True,
+                show_det=True, show_ok=True, cancel_callback=self.proceed_do_nothing,
+                icon=self.icon)
+
+    def proceed_do_nothing(self, _):
+        pass
 
     def add_menu_action(self, menu, text, image=None, tooltip=None, triggered=None, enabled=True, submenu=None):
         # Minimal version without keyboard shortcuts, etc.
@@ -368,18 +375,6 @@ class GUILog2(GUILog):
     def __init__(self):
         GUILog.__init__(self)
         self.outputs.append(ANSIStream())    # enable console output
-
-
-class Message(object):
-    def __init__(self):
-        self.msg = ""
-
-    def __call__(self, msg):
-        self.msg = msg
-        return msg
-
-    def get(self):
-        return self.msg
 
 
 def clean_log(lg, wrap=True):

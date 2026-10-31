@@ -12,7 +12,7 @@ from .utilities import (Deserializer, disable_debug_log, type_name, urlrelpath)
 
 
 __license__ = "GPL v3"
-__copyright__ = "2016-2025, John Howell <jhowell@acm.org>"
+__copyright__ = "2016-2026, John Howell <jhowell@acm.org>"
 
 
 CREATE_SVG_FILES_IN_EPUB = True
@@ -22,6 +22,8 @@ PNG_EDGE_FEATHERING = 0.75
 INCLUDE_PRIOR_LINE_SEGMENT = True
 ROUND_LINE_ENDINGS = True
 QUANTIZE_THICKNESS = True
+ANNOTATION_TEXT_OPACITY = 0.0
+
 
 SVG_DOCTYPE = b"<!DOCTYPE svg PUBLIC '-//W3C//DTD SVG 1.1//EN' 'http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd'>"
 
@@ -32,6 +34,7 @@ MARKER = "marker"
 ORIGINAL_PEN = "original pen"
 PEN = "pen"
 PENCIL = "pencil"
+SHADER = "shader"
 UNKNOWN = "unknown"
 
 THICKNESS_NAME = ["fine", "thin", "medium", "thick", "heavy"]
@@ -43,7 +46,21 @@ THICKNESS_CHOICES = {
     PEN: [23.625, 39.375, 55.125, 94.5, 126.0],
     ORIGINAL_PEN: [23.625, 31.5, 63.0, 94.5, 126.0],
     PENCIL: [23.625, 39.375, 63.0, 110.25, 189.0],
+    SHADER: [94.5, 189.0, 315.0, 441.0, 567.0],
     UNKNOWN: [],
+    }
+
+STROKE_COLORS = {
+    0: ("black", 0x000000),
+    1: ("gray", 0x3f3f3f),
+    2: ("red", 0xff0000),
+    3: ("orange", 0xff8800),
+    4: ("yellow", 0xffff00),
+    5: ("green", 0x00ff88),
+    7: ("aqua", 0x00ffff),
+    8: ("purple", 0x8800ff),
+    9: ("pink", 0xff00ff),
+    10: ("blue", 0x0000ff),
     }
 
 MIN_TAF = 0
@@ -55,10 +72,11 @@ MAX_DAF = 300
 
 class KFX_EPUB_Notebook(object):
 
-    def __init__(self):
-        pass
+    def __init__(self, desaturate_notebooks):
+        self.desaturate_notebooks = desaturate_notebooks
 
     def process_scribe_notebook_page_section(self, section, page_template, section_name, seq):
+
         nmdl_canvas_width = section.pop("nmdl.canvas_width")
         nmdl_canvas_height = section.pop("nmdl.canvas_height")
 
@@ -70,7 +88,7 @@ class KFX_EPUB_Notebook(object):
                 nmdl_canvas_height > 15000):
             pass
         else:
-            log.warning("Unexpected nmdl.canvas width=%d height=%d" % (nmdl_canvas_width, nmdl_canvas_height))
+            log.info("nmdl.canvas width=%d height=%d" % (nmdl_canvas_width, nmdl_canvas_height))
 
         nmdl_normalized_ppi = section.pop("nmdl.normalized_ppi")
         if nmdl_normalized_ppi != 2520:
@@ -92,11 +110,18 @@ class KFX_EPUB_Notebook(object):
 
         body = book_part.body()
 
-        page_svg_elem = etree.Element(SVG, nsmap=SVG_NAMESPACES, attrib={
+        page_svg_elem = notebook_content_parent = etree.Element(SVG, nsmap=SVG_NAMESPACES, attrib={
             "version": "1.1", "preserveAspectRatio": "xMidYMid meet",
             "viewBox": "0 0 %d %d" % (nmdl_canvas_width, nmdl_canvas_height)})
 
-        self.process_notebook_content(page_template, page_svg_elem)
+        if self.desaturate_notebooks:
+            desaturate_filter = etree.SubElement(notebook_content_parent, "filter", attrib={
+                "id": "desaturate", "color-interpolation-filters": "sRGB"})
+            etree.SubElement(desaturate_filter, "feColorMatrix", attrib={
+                "type": "matrix", "values": "0.5 0.25 0.25 0 0 0.25 0.5 0.25 0 0 0.25 0.25 0.5 0 0 0 0 0 1 0"})
+            notebook_content_parent = etree.SubElement(notebook_content_parent, "g", attrib={"style": "filter: url(#desaturate);"})
+
+        self.process_notebook_content(page_template, notebook_content_parent)
         self.check_empty(page_template, "Section %s page_template" % section_name)
 
         if CREATE_SVG_FILES_IN_EPUB:
@@ -221,6 +246,38 @@ class KFX_EPUB_Notebook(object):
                     self.scribe_notebook_stroke(content, parent, location_id)
             elif layout != "$323":
                 log.error("%s has unknown %s layout: %s" % (self.content_context, content_type, layout))
+
+        elif content_type == "$272":
+            shape_elem = etree.SubElement(parent, "g")
+
+            position = content.pop("$183", None)
+            if position == "$324":
+                top = self.pixel_value(content.pop("$58"))
+                left = self.pixel_value(content.pop("$59"))
+
+                if top != 0 or left != 0:
+                    shape_elem.set("transform", "translate(%d %d)" % (left, top))
+
+                fixed_height = self.pixel_value(content.pop("$67"))
+                fixed_width = self.pixel_value(content.pop("$66"))
+                height = self.pixel_value(content.pop("$57"))
+                width = self.pixel_value(content.pop("$56"))
+
+                if fixed_height != height or fixed_width != width:
+                    log.error("fixed position: height %s != %s or width %s != %s" % (fixed_height, height, fixed_width, width))
+            else:
+                log.error("Unknown kvg position: %s" % position)
+
+            if "$98" in content:
+                shape_elem = etree.SubElement(shape_elem, "g")
+                shape_elem.set("transform", self.process_transform(content.pop("$98"), svg=True, transform_matrix_swap=True))
+
+                if "$549" in content:
+                    shape_elem.set("transform-origin", self.process_transform_origin(content.pop("$549")))
+
+            for shape in content.pop("$250", []):
+                self.process_kvg_shape(shape_elem, shape, list(), None, None)
+
         else:
             log.error("%s has unknown content type: %s" % (self.content_context, content_type))
 
@@ -246,6 +303,9 @@ class KFX_EPUB_Notebook(object):
             if location_id:
                 group_elem.set("id", location_id)
 
+            for annotation in content.pop("$683", []):
+                self.scribe_notebook_annotation(annotation, group_elem)
+
         elif nmdl_type == "nmdl.stroke":
             nmdl_brush_type = content.pop("nmdl.brush_type", None)
             nmdl_color = content.pop("nmdl.color", None)
@@ -255,6 +315,10 @@ class KFX_EPUB_Notebook(object):
 
             nmdl_stroke_points = content.pop("nmdl.stroke_points", {})
             nmdl_num_points = nmdl_stroke_points.pop("nmdl.num_points", 0)
+
+            nmdl_origin_stroke_id = content.pop("nmdl.origin_stroke_id", None)
+            if False:
+                log.info("origin_stroke_id=%s" % nmdl_origin_stroke_id)
 
             nmdl_stroke_values = {}
             for name in [
@@ -270,10 +334,14 @@ class KFX_EPUB_Notebook(object):
             bound_width = nmdl_stroke_bounds[2] - nmdl_stroke_bounds[0]
             bound_height = nmdl_stroke_bounds[3] - nmdl_stroke_bounds[1]
 
-            if nmdl_color != 0:
+            if nmdl_color in STROKE_COLORS:
+                stroke_color_name, stroke_color = STROKE_COLORS[nmdl_color]
+            else:
                 log.error("Unexpected color %d" % nmdl_color)
+                stroke_color_name, stroke_color = ("unknown", 0)
 
             opacity = 1.0
+            darken = False
 
             for daf in nmdl_stroke_values["nmdl.density_adjust_factor"]:
                 if daf != 100:
@@ -293,13 +361,19 @@ class KFX_EPUB_Notebook(object):
                 brush_name = ORIGINAL_PEN
             elif nmdl_brush_type == 1:
                 brush_name = HIGHLIGHTER
-                opacity = 0.2
+                darken = True
+                if stroke_color == 0:
+                    stroke_color = 0xbcbcbc
             elif nmdl_brush_type == 5:
                 brush_name = PENCIL
             elif nmdl_brush_type == 6:
                 brush_name = FOUNTAIN_PEN
             elif nmdl_brush_type == 7:
                 brush_name = MARKER if variable_thickness else PEN
+            elif nmdl_brush_type == 9:
+                brush_name = SHADER
+                darken = True
+                opacity = 0.375
             else:
                 log.error("Unexpected brush type %d" % nmdl_brush_type)
                 brush_name = UNKNOWN + str(nmdl_brush_type)
@@ -344,39 +418,32 @@ class KFX_EPUB_Notebook(object):
 
                 last_x, last_y = x, y
 
-            if opacity < 1.0:
-                svg_elem = parent
-                while svg_elem.tag != SVG:
-                    svg_elem = svg_elem.parent
-
-                opacity_str = "%1.2f" % opacity
-                for opacity_group_elem in svg_elem:
-                    if opacity_group_elem.tag == "g" and opacity_group_elem.get("opacity", "") == opacity_str:
-                        break
-                else:
-                    opacity_group_elem = etree.SubElement(svg_elem, "g")
-                    opacity_group_elem.set("opacity", opacity_str)
-
-                parent = opacity_group_elem
+            opacity_str = "%1.2f" % opacity
 
             group_elem = etree.SubElement(parent, "g")
+
+            if opacity < 1.0:
+                group_elem.set("opacity", opacity_str)
+
+            if darken:
+                group_elem.set("style", "mix-blend-mode: darken;")
 
             if location_id:
                 group_elem.set("id", location_id)
 
             desc_elem = etree.SubElement(group_elem, "desc")
-            desc_elem.text = "%s %s" % (brush_name, thickness_name)
+            desc_elem.text = "%s %s %s" % (thickness_name, stroke_color_name, brush_name)
 
             if False:
                 pass
 
             elif variable_density:
                 group_elem.set("stroke", "none")
-                group_elem.set("fill", self.color_str(nmdl_color))
+                group_elem.set("fill", self.color_str(stroke_color))
 
             else:
                 group_elem.set("fill", "none")
-                group_elem.set("stroke", self.color_str(nmdl_color))
+                group_elem.set("stroke", self.color_str(stroke_color))
                 group_elem.set("stroke-width", "%d" % thickness)
 
                 if ROUND_LINE_ENDINGS:
@@ -384,7 +451,7 @@ class KFX_EPUB_Notebook(object):
                     group_elem.set("stroke-linecap", "round")
 
             if "$98" in content:
-                group_elem.set("transform", self.process_transform(content.pop("$98"), True))
+                group_elem.set("transform", self.process_transform(content.pop("$98"), svg=True))
 
             if False:
                 pass
@@ -444,11 +511,11 @@ class KFX_EPUB_Notebook(object):
                     png_data.append(0 if prng.random() < adjusted_d else 1)
 
                 with disable_debug_log():
-                    png = Image.new("P" if nmdl_color != 0 else "1", (png_width, png_height))
+                    png = Image.new("P" if stroke_color != 0 else "1", (png_width, png_height))
 
                     if png.mode == "P":
                         png.putpalette(
-                            [(nmdl_color >> 16) & 255, (nmdl_color >> 8) & 255, nmdl_color & 255, 0, 0, 0],
+                            [(stroke_color >> 16) & 255, (stroke_color >> 8) & 255, stroke_color & 255, 0, 0, 0],
                             rawmode="RGB")
 
                     png.putdata(png_data)
@@ -496,6 +563,84 @@ class KFX_EPUB_Notebook(object):
 
         else:
             log.error("%s has unknown nmdl.type: %s" % (self.content_context, nmdl_type))
+
+    def scribe_notebook_annotation(self, annotation, elem):
+        annotation_type = annotation.pop("$687")
+        if annotation_type == "nmdl.hwr":
+            story = self.get_named_fragment(annotation, ftype="$259", name_symbol="$749")
+
+            story_name = story.pop("$176")
+            self.push_context("story %s" % story_name)
+            self.get_location_id(story)
+
+            for content in story.pop("$146", []):
+                self.scribe_annotation_content(content, elem)
+
+            self.pop_context()
+            self.check_empty(story, self.content_context)
+            self.check_empty(annotation, "%s annotation" % self.content_context)
+        else:
+            log.error("%s has unexpected annotation_type: %s" % (self.content_context, annotation_type))
+
+    def scribe_annotation_content(self, content, elem):
+        data_type = ion_type(content)
+
+        if data_type is IonSymbol:
+            self.process_content(self.get_fragment(ftype="$608", fid=content))
+            return
+
+        if data_type is not IonStruct:
+            raise Exception("%s has unknown content data type: %s" % (self.content_context, type_name(content)))
+
+        location_id = self.get_location_id(content)
+        self.push_context(location_id)
+
+        content_type = content.pop("$159", None)
+        if content_type == "$269":
+            word_iteration_type = content.pop("$605", None)
+            if word_iteration_type is not None and word_iteration_type != "model":
+                log.warning("%s has text word_iteration_type=%s" % (self.content_context, word_iteration_type))
+
+            top = content.pop("$58", 0.0)
+            left = content.pop("$59", 0.0)
+            content.pop("$57")
+            content.pop("$56")
+            text = content.pop("$145", "")
+
+            desc_elem = etree.SubElement(elem, "desc")
+            desc_elem.text = text
+
+            text_elem = etree.SubElement(elem, "text", attrib={
+                "x": "%d" % left, "y": "%d" % top, "stroke": "none",
+                "fill": "red", "opacity": "%0.2f" % ANNOTATION_TEXT_OPACITY})
+
+            for style_event in content.pop("$142", []):
+                model = style_event.pop("$604", None)
+                if model is not None and model != "word":
+                    log.warning("%s has text model=%s" % (self.content_context, model))
+
+                offset = style_event.pop("$143")
+                length = style_event.pop("$144")
+                word_top = style_event.pop("$58", 0.0)
+                word_left = style_event.pop("$59", 0.0)
+                word_height = style_event.pop("$57")
+                word_width = style_event.pop("$56")
+                style_event.pop("$749", None)
+                word = text[offset:offset + length]
+
+                if word:
+                    tspan_elem = etree.SubElement(text_elem, "tspan", attrib={
+                        "x": "%d" % word_left, "y": "%d" % (word_top + (word_height / 2)),
+                        "textLength": "%d" % word_width, "font-size": "%d" % ((word_width * 2) / len(word)),
+                        "dominant-baseline": "middle"})
+                    tspan_elem.text = word
+
+                self.check_empty(style_event, "%s style_event" % self.content_context)
+        else:
+            log.error("%s unknown annotation content type: %s" % (self.content_context, content_type))
+
+        self.pop_context()
+        self.check_empty(content, "%s content" % self.content_context)
 
 
 def adjust_color_for_density(color, density):
